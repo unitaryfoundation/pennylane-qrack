@@ -13,7 +13,7 @@
 # limitations under the License.
 """Tests that device integrates with PennyLane"""
 import numpy as np
-import pennylane as qml
+from conftest import qml
 from pennylane_qrack.qrack_device import QrackDevice
 from catalyst import qjit
 
@@ -32,7 +32,7 @@ class TestIntegration:
 
     def test_realloc(self):
         """Test that the Qrack device can reallocate after free."""
-        dev = QrackDevice(2, shots=int(1e6), isOpenCL=False)
+        dev = QrackDevice(2, isOpenCL=False)
 
         @qjit
         @qml.qnode(dev)
@@ -86,7 +86,7 @@ class TestIntegration:
 
     def test_expectation_qjit(self):
         """Test that expectation of a non-trivial circuit is correct."""
-        dev = QrackDevice(2, shots=int(1e6), isOpenCL=False)
+        dev = QrackDevice(2, isOpenCL=False)
 
         theta = 0.432
         phi = 0.123

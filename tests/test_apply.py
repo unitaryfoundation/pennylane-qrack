@@ -15,12 +15,11 @@
 import pytest
 
 import numpy as np
-import pennylane as qml
 from scipy.linalg import block_diag
 from pennylane_qrack.qrack_device import QrackDevice
 from catalyst import qjit
 
-from conftest import U, U2, A
+from conftest import qml, U, U2, A
 
 np.random.seed(42)
 
@@ -280,10 +279,7 @@ class TestStateApply:
         dev = QrackDevice(2, isOpenCL=False)
         state = np.array([0, 123.432])
 
-        with pytest.raises(
-            ValueError,
-            match="State vector must have shape \\(2\\*\\*wires,\\) or \\(batch_size, 2\\*\\*wires\\).",
-        ):
+        with pytest.raises(ValueError, match="State must be of length 4; got length 2"):
             op = qml.StatePrep(state, wires=[0, 1])
             dev.apply([op])
 
@@ -327,7 +323,7 @@ class TestStateApply:
         dev = QrackDevice(1, isOpenCL=False)
         state = init_state(1)
 
-        op.data = [theta]
+        op = qml.ops.functions.bind_new_parameters(op, [theta])
         dev.apply([qml.StatePrep(state, wires=[0]), op])
         dev._obs_queue = []
 
@@ -342,7 +338,7 @@ class TestStateApply:
         dev = QrackDevice(1, isOpenCL=False)
         state = init_state(1)
 
-        op.data = [theta]
+        op = qml.ops.functions.bind_new_parameters(op, [theta])
 
         @qjit
         @qml.qnode(dev)
@@ -367,7 +363,7 @@ class TestStateApply:
         dev = QrackDevice(1, isOpenCL=False)
         state = init_state(1)
 
-        op.data = [phi, theta, omega]
+        op = qml.ops.functions.bind_new_parameters(op, [phi, theta, omega])
         dev.apply([qml.StatePrep(state, wires=[0]), op])
         dev._obs_queue = []
 
@@ -384,7 +380,7 @@ class TestStateApply:
         dev = QrackDevice(1, isOpenCL=False)
         state = init_state(1)
 
-        op.data = [phi, theta, omega]
+        op = qml.ops.functions.bind_new_parameters(op, [phi, theta, omega])
 
         @qjit
         @qml.qnode(dev)
@@ -531,7 +527,7 @@ class TestStateApply:
         dev = QrackDevice(2, isOpenCL=False)
         state = init_state(2)
 
-        op.data = [theta]
+        op = qml.ops.functions.bind_new_parameters(op, [theta])
         dev.apply([qml.StatePrep(state, wires=[0, 1]), op])
 
         dev._obs_queue = []
@@ -547,7 +543,7 @@ class TestStateApply:
         dev = QrackDevice(2, isOpenCL=False)
         state = init_state(2)
 
-        op.data = [theta]
+        op = qml.ops.functions.bind_new_parameters(op, [theta])
 
         @qjit
         @qml.qnode(dev)
@@ -572,7 +568,7 @@ class TestStateApply:
         dev = QrackDevice(2, isOpenCL=False)
         state = init_state(2)
 
-        op.data = [phi, theta, omega]
+        op = qml.ops.functions.bind_new_parameters(op, [phi, theta, omega])
         dev.apply([qml.StatePrep(state, wires=[0, 1]), op])
         dev._obs_queue = []
 
@@ -589,10 +585,7 @@ class TestStateApply:
         with pytest.raises(ValueError, match="Sum of amplitudes-squared does not equal one."):
             dev.apply([qml.StatePrep(np.array([1, -1]), wires=[0])])
 
-        with pytest.raises(
-            ValueError,
-            match="State vector must have shape \\(2\\*\\*wires,\\) or \\(batch_size, 2\\*\\*wires\\).",
-        ):
+        with pytest.raises(ValueError, match="State must be of length 4; got length 5"):
             p = np.array([1, 0, 1, 1, 0]) / np.sqrt(3)
             dev.reset()
             dev.apply([qml.StatePrep(p, wires=[0, 1])])
@@ -601,13 +594,14 @@ class TestStateApply:
         """Test that apply fails for incorrect basis state preparation."""
         dev = QrackDevice(2, isOpenCL=False)
 
-        with pytest.raises(
-            ValueError, match="BasisState parameter must consist of 0 or 1 integers."
-        ):
+        with pytest.raises(ValueError, match="Basis state must only consist of 0s and 1s"):
             dev.apply([qml.BasisState(np.array([-0.2, 4.2]), wires=[0, 1])])
 
+        # PennyLane 0.x: "State must be of length 1; got length 2"
+        # PennyLane 2: "State and wires must have the same length; got 1 wires but a state of length 2"
         with pytest.raises(
-            ValueError, match="BasisState parameter and wires must be of equal length."
+            ValueError,
+            match="State must be of length 1|State and wires must have the same length",
         ):
             dev.apply([qml.BasisState(np.array([0, 1]), wires=[0])])
 
