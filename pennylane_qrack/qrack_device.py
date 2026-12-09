@@ -40,6 +40,7 @@ from pennylane.ops import (
     QubitUnitary,
     Adjoint,
 )
+from pennylane.transforms import split_non_commuting
 from pennylane.wires import Wires
 
 from pyqrack import QrackSimulator, Pauli
@@ -247,22 +248,48 @@ class QrackDevice(QubitDevice):
             )
         return super().execute(circuit, **kwargs)
 
+    def batch_transform(self, circuit):
+        # `apply` rotates the state into the eigenbasis of the observables. A measurement in the
+        # computational basis on a wire that an observable also uses, e.g. `probs(wires=0)` next
+        # to `expval(PauliX(0))`, would see the rotated state, so it gets a separate circuit.
+        has_obs = any(m.obs is not None for m in circuit.measurements)
+        if not (has_obs and circuit.samples_computational_basis):
+            return super().batch_transform(circuit)
+        circuits, split_fn = split_non_commuting(circuit)
+        if len(circuits) == 1:
+            return super().batch_transform(circuit)
+
+        batches = []
+        for split_circuit in circuits:
+            batches.append(super().batch_transform(split_circuit))
+
+        def processing_fn(results):
+            split_results = []
+            for batch, batch_fn in batches:
+                split_results.append(batch_fn(results[: len(batch)]))
+                results = results[len(batch) :]
+            return split_fn(split_results)
+
+        return [t for batch, _ in batches for t in batch], processing_fn
+
     def _reverse_state(self):
         end = self.num_wires - 1
         mid = self.num_wires >> 1
         for i in range(mid):
             self._state.swap(i, end - i)
 
-    def apply(self, operations, **kwargs):
+    def apply(self, operations, rotations=None, **kwargs):
         """Apply the circuit operations to the state.
 
         This method serves as an auxiliary method to :meth:`~.QrackDevice.apply`.
 
         Args:
             operations (List[pennylane.Operation]): operations to be applied
+            rotations (List[pennylane.Operation]): operations that rotate the circuit
+                into the eigenbasis of the observables, applied after ``operations``
         """
 
-        self._circuit = self._circuit + operations
+        self._circuit = self._circuit + operations + list(rotations or [])
         if self.noise == 0:
             self._apply()
             self._circuit = []
@@ -686,6 +713,9 @@ class QrackDevice(QubitDevice):
                 b = [self._observable_map[observable.name]]
 
             if None not in b:
+                # `apply` has rotated the state into the eigenbasis of the observable,
+                # in which every non-identity Pauli factor is measured as PauliZ.
+                b = [Pauli.PauliI if p == Pauli.PauliI else Pauli.PauliZ for p in b]
                 q = self.map_wires(observable.wires)
                 return self._state.pauli_expectation(q, b)
 
