@@ -48,6 +48,7 @@ CRot                    = { properties = [ "controllable", "invertible" ] }
 U3                      = { properties = [ "controllable", "invertible" ] }
 MultiControlledX        = { properties = [ "controllable", "invertible" ] }
 Identity                = { properties = [ "controllable", "invertible" ] }
+GlobalPhase             = { properties = [ "controllable", "invertible" ] }
 
 # Observables supported by the device for measurements. The observables defined
 # in this section should have the following format:

@@ -214,6 +214,12 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
                     qsim->U(target, params[0U], params[1U], params[2U]);
                 }
             }
+        } else if (name == "GlobalPhase") {
+            // exp(-i phi) on the whole register (no target wires)
+            if (qsim->GetQubitCount()) {
+                const Qrack::complex phase = exp(-Qrack::I_CMPLX * (Qrack::real1)(inverse ? -params[0U] : params[0U]));
+                qsim->Phase(phase, phase, 0U);
+            }
         } else if (name != "Identity") {
             throw std::domain_error("Unrecognized gate name: " + name);
         }
@@ -384,6 +390,23 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
             Qrack::inv2x2(mtrx, iMtrx);
             for (const bitLenInt& target : wires) {
                 qsim->UCMtrx(control_wires, inverse ? iMtrx : mtrx, target, controlPerm);
+            }
+        } else if (name == "GlobalPhase") {
+            // exp(-i phi) on the subspace selected by the controls (no target wires),
+            // applied as a phase on the last control, conditioned on the other controls
+            const Qrack::complex phase = exp(-Qrack::I_CMPLX * (Qrack::real1)(inverse ? -params[0U] : params[0U]));
+            const bitLenInt target = control_wires.back();
+            const std::vector<bitLenInt> controls(control_wires.begin(), control_wires.end() - 1U);
+            bitCapInt perm = Qrack::ZERO_BCI;
+            for (bitLenInt i = 0U; i < controls.size(); ++i) {
+                if (control_values[i]) {
+                    perm = perm | Qrack::pow2(i);
+                }
+            }
+            if (control_values.back()) {
+                qsim->UCPhase(controls, Qrack::ONE_CMPLX, phase, target, perm);
+            } else {
+                qsim->UCPhase(controls, phase, Qrack::ONE_CMPLX, target, perm);
             }
         } else if (name != "Identity") {
             throw std::domain_error("Unrecognized gate name: " + name);
@@ -684,6 +707,66 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
         }
         const QrackObservable& obs = obs_cache[id];
         return qsim->VariancePauliAll(obs.wires, obs.obs);
+    }
+    // Measure `target` and flip it to `value`, as deallocating and reallocating it would
+    void resetQubit(const bitLenInt target, const bool value)
+    {
+        if (qsim->M(target) != value) {
+            qsim->X(target);
+        }
+    }
+    // Device permutation of basis state `k` of a state on `dev_wires`, where dev_wires[0] is the MSB of `k`
+    static size_t toDevicePerm(const size_t k, const std::vector<bitLenInt> &dev_wires)
+    {
+        const size_t num_wires = dev_wires.size();
+        size_t perm = 0U;
+        for (size_t i = 0U; i < num_wires; ++i) {
+            if ((k >> (num_wires - 1U - i)) & 1U) {
+                perm |= (size_t)1U << dev_wires[i];
+            }
+        }
+        return perm;
+    }
+    void SetBasisState(DataView<int8_t, 1> &n, std::vector<QubitIdType> &wires) override
+    {
+        RT_FAIL_IF(n.size() != wires.size(), "Invalid size for the basis state");
+        const std::vector<bitLenInt> dev_wires = getDeviceWires(wires);
+        for (size_t i = 0U; i < dev_wires.size(); ++i) {
+            resetQubit(dev_wires[i], n(i) != 0);
+        }
+    }
+    void SetState(DataView<std::complex<double>, 1> &state, std::vector<QubitIdType> &wires) override
+    {
+        RT_FAIL_IF(state.size() != ((size_t)1U << wires.size()), "Invalid size for the state vector");
+        const std::vector<bitLenInt> dev_wires = getDeviceWires(wires);
+
+        // Re-initialize only the given qubits, as deallocating and reallocating them would:
+        // reset them to |0>, so that the register is |rest> (x) |0...0>, then replace
+        // |0...0> by the given state.
+        for (const bitLenInt &target : dev_wires) {
+            resetQubit(target, false);
+        }
+
+        std::vector<size_t> perms(state.size());
+        for (size_t k = 0U; k < state.size(); ++k) {
+            perms[k] = toDevicePerm(k, dev_wires);
+        }
+        const size_t mask = (size_t)((uint64_t)wiresToMask(dev_wires));
+
+        const size_t max_q_power = (size_t)((uint64_t)qsim->GetMaxQPower());
+        auto in_sv = std::make_unique<Qrack::complex[]>(max_q_power);
+        qsim->GetQuantumState(in_sv.get());
+        auto out_sv = std::make_unique<Qrack::complex[]>(max_q_power);
+        for (size_t rest = 0U; rest < max_q_power; ++rest) {
+            if (rest & mask) {
+                continue;
+            }
+            for (size_t k = 0U; k < state.size(); ++k) {
+                const std::complex<double> &amp = state(k);
+                out_sv[rest | perms[k]] = in_sv[rest] * Qrack::complex((Qrack::real1)amp.real(), (Qrack::real1)amp.imag());
+            }
+        }
+        qsim->SetQuantumState(out_sv.get());
     }
     void State(DataView<std::complex<double>, 1>& sv) override
     {
