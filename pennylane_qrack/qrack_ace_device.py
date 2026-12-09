@@ -16,6 +16,7 @@ Base device class for PennyLane-Qrack.
 """
 
 from functools import reduce
+from importlib.util import find_spec
 import cmath, math
 import os
 import pathlib
@@ -24,21 +25,33 @@ import itertools as it
 
 import numpy as np
 
-# PennyLane v0.42 introduced the `exceptions` module and will raise
-# deprecation warnings if they are imported from the top-level module.
+# PennyLane 2 is distributed as the `pennylane2` package, and a process can import only one
+# of `pennylane` and `pennylane2`. Use PennyLane 0.x if it is already imported, otherwise
+# PennyLane 2 when it is installed, else PennyLane 0.x.
+if sys.modules.get("pennylane") is None and find_spec("pennylane2") is not None:
+    from pennylane2.exceptions import DeviceError, QuantumFunctionError
+    from pennylane2.devices import QubitDevice
+    from pennylane2.ops import (
+        BasisState,
+        Adjoint,
+    )
+    from pennylane2.wires import Wires
+else:
+    # PennyLane v0.42 introduced the `exceptions` module and will raise
+    # deprecation warnings if they are imported from the top-level module.
 
-# This ensures backwards compatibility with older versions of PennyLane.
-try:
-    from pennylane.exceptions import DeviceError, QuantumFunctionError
-except (ModuleNotFoundError, ImportError) as import_error:
-    from pennylane import DeviceError, QuantumFunctionError
+    # This ensures backwards compatibility with older versions of PennyLane.
+    try:
+        from pennylane.exceptions import DeviceError, QuantumFunctionError
+    except (ModuleNotFoundError, ImportError) as import_error:
+        from pennylane import DeviceError, QuantumFunctionError
 
-from pennylane.devices import QubitDevice
-from pennylane.ops import (
-    BasisState,
-    Adjoint,
-)
-from pennylane.wires import Wires
+    from pennylane.devices import QubitDevice
+    from pennylane.ops import (
+        BasisState,
+        Adjoint,
+    )
+    from pennylane.wires import Wires
 
 from pyqrack import QrackAceBackend, Pauli
 
@@ -258,9 +271,9 @@ class QrackAceDevice(QubitDevice):
             return
 
         # translate op wire labels to consecutive wire labels used by the device
-        device_wires = self.map_wires(
-            (op.control_wires + op.wires) if op.control_wires else op.wires
-        )
+        # (PennyLane 2 defines `control_wires` only on controlled operations)
+        control_wires = getattr(op, "control_wires", None)
+        device_wires = self.map_wires((control_wires + op.wires) if control_wires else op.wires)
 
         if opname in [
             "".join(p)
