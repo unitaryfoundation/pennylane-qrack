@@ -392,6 +392,7 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
                 qsim->UCMtrx(control_wires, inverse ? iMtrx : mtrx, target, controlPerm);
             }
         } else if (name == "GlobalPhase") {
+            RT_FAIL_IF(control_wires.empty(), "Controlled GlobalPhase needs at least one control wire");
             // exp(-i phi) on the subspace selected by the controls (no target wires),
             // applied as a phase on the last control, conditioned on the other controls
             const Qrack::complex phase = exp(-Qrack::I_CMPLX * (Qrack::real1)(inverse ? -params[0U] : params[0U]));
