@@ -16,6 +16,7 @@ Base device class for PennyLane-Qrack.
 """
 
 from functools import reduce
+from importlib.util import find_spec
 import cmath, math
 import os
 import pathlib
@@ -24,23 +25,39 @@ import itertools as it
 
 import numpy as np
 
-# PennyLane v0.42 introduced the `exceptions` module and will raise
-# deprecation warnings if they are imported from the top-level module.
+# PennyLane 2 is distributed as the `pennylane2` package, and a process can import only one
+# of `pennylane` and `pennylane2`. Use PennyLane 0.x if it is already imported, otherwise
+# PennyLane 2 when it is installed, else PennyLane 0.x.
+if sys.modules.get("pennylane") is None and find_spec("pennylane2") is not None:
+    from pennylane2.exceptions import DeviceError, QuantumFunctionError
+    from pennylane2.devices import QubitDevice
+    from pennylane2.ops import (
+        StatePrep,
+        BasisState,
+        QubitUnitary,
+        Adjoint,
+    )
+    from pennylane2.transforms import split_non_commuting
+    from pennylane2.wires import Wires
+else:
+    # PennyLane v0.42 introduced the `exceptions` module and will raise
+    # deprecation warnings if they are imported from the top-level module.
 
-# This ensures backwards compatibility with older versions of PennyLane.
-try:
-    from pennylane.exceptions import DeviceError, QuantumFunctionError
-except (ModuleNotFoundError, ImportError) as import_error:
-    from pennylane import DeviceError, QuantumFunctionError
+    # This ensures backwards compatibility with older versions of PennyLane.
+    try:
+        from pennylane.exceptions import DeviceError, QuantumFunctionError
+    except (ModuleNotFoundError, ImportError) as import_error:
+        from pennylane import DeviceError, QuantumFunctionError
 
-from pennylane.devices import QubitDevice
-from pennylane.ops import (
-    StatePrep,
-    BasisState,
-    QubitUnitary,
-    Adjoint,
-)
-from pennylane.wires import Wires
+    from pennylane.devices import QubitDevice
+    from pennylane.ops import (
+        StatePrep,
+        BasisState,
+        QubitUnitary,
+        Adjoint,
+    )
+    from pennylane.transforms import split_non_commuting
+    from pennylane.wires import Wires
 
 from pyqrack import QrackSimulator, Pauli
 
@@ -247,22 +264,48 @@ class QrackDevice(QubitDevice):
             )
         return super().execute(circuit, **kwargs)
 
+    def batch_transform(self, circuit):
+        # `apply` rotates the state into the eigenbasis of the observables. A measurement in the
+        # computational basis on a wire that an observable also uses, e.g. `probs(wires=0)` next
+        # to `expval(PauliX(0))`, would see the rotated state, so it gets a separate circuit.
+        has_obs = any(m.obs is not None for m in circuit.measurements)
+        if not (has_obs and circuit.samples_computational_basis):
+            return super().batch_transform(circuit)
+        circuits, split_fn = split_non_commuting(circuit)
+        if len(circuits) == 1:
+            return super().batch_transform(circuit)
+
+        batches = []
+        for split_circuit in circuits:
+            batches.append(super().batch_transform(split_circuit))
+
+        def processing_fn(results):
+            split_results = []
+            for batch, batch_fn in batches:
+                split_results.append(batch_fn(results[: len(batch)]))
+                results = results[len(batch) :]
+            return split_fn(split_results)
+
+        return [t for batch, _ in batches for t in batch], processing_fn
+
     def _reverse_state(self):
         end = self.num_wires - 1
         mid = self.num_wires >> 1
         for i in range(mid):
             self._state.swap(i, end - i)
 
-    def apply(self, operations, **kwargs):
+    def apply(self, operations, rotations=None, **kwargs):
         """Apply the circuit operations to the state.
 
         This method serves as an auxiliary method to :meth:`~.QrackDevice.apply`.
 
         Args:
             operations (List[pennylane.Operation]): operations to be applied
+            rotations (List[pennylane.Operation]): operations that rotate the circuit
+                into the eigenbasis of the observables, applied after ``operations``
         """
 
-        self._circuit = self._circuit + operations
+        self._circuit = self._circuit + operations + list(rotations or [])
         if self.noise == 0:
             self._apply()
             self._circuit = []
@@ -361,9 +404,9 @@ class QrackDevice(QubitDevice):
             return
 
         # translate op wire labels to consecutive wire labels used by the device
-        device_wires = self.map_wires(
-            (op.control_wires + op.wires) if op.control_wires else op.wires
-        )
+        # (PennyLane 2 defines `control_wires` only on controlled operations)
+        control_wires = getattr(op, "control_wires", None)
+        device_wires = self.map_wires((control_wires + op.wires) if control_wires else op.wires)
 
         if opname in [
             "".join(p)
@@ -686,6 +729,9 @@ class QrackDevice(QubitDevice):
                 b = [self._observable_map[observable.name]]
 
             if None not in b:
+                # `apply` has rotated the state into the eigenbasis of the observable,
+                # in which every non-identity Pauli factor is measured as PauliZ.
+                b = [Pauli.PauliI if p == Pauli.PauliI else Pauli.PauliZ for p in b]
                 q = self.map_wires(observable.wires)
                 return self._state.pauli_expectation(q, b)
 
