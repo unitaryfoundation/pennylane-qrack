@@ -24,7 +24,7 @@ jobs:
         with:
           repository: 'PennyLaneAI/catalyst'
           path: catalyst
-          ref: ddbd47014c8b5d0d654bcb223dc6812c119405ec
+          ref: 3b4983932e7405fe9c978951ed17b6ec9adfce13
 
       - name: Prepare Build Environment (Linux)
         run: |
@@ -77,7 +77,7 @@ jobs:
         with:
           repository: 'PennyLaneAI/catalyst'
           path: catalyst
-          ref: ddbd47014c8b5d0d654bcb223dc6812c119405ec
+          ref: 3b4983932e7405fe9c978951ed17b6ec9adfce13
 
       - name: Prepare Build Environment (Linux)
         run: |
@@ -130,7 +130,7 @@ jobs:
         with:
           repository: 'PennyLaneAI/catalyst'
           path: catalyst
-          ref: ddbd47014c8b5d0d654bcb223dc6812c119405ec
+          ref: 3b4983932e7405fe9c978951ed17b6ec9adfce13
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -156,7 +156,7 @@ jobs:
           source venv/bin/activate
           pip3 install --upgrade wheel setuptools
           pip3 install -r requirements.txt
-          git clone https://github.com/unitaryfund/qrack.git; cd qrack; git checkout ea125df5e21225467a907fb685514e952f6bfd29
+          git clone https://github.com/unitaryfund/qrack.git; cd qrack; git checkout a10631c1a9246837d40ae0195169a8ae98280296
           mkdir -p build; cd build
           cmake -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCPP_STD=20 -DENABLE_OPENCL=OFF -DENABLE_RDRAND=OFF -DENABLE_COMPLEX_X2=OFF -DENABLE_SSE3=OFF -DQBCAPPOW=8 ..
           make qrack_pinvoke
