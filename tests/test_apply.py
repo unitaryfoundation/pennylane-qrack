@@ -19,7 +19,7 @@ from scipy.linalg import block_diag
 from pennylane_qrack.qrack_device import QrackDevice
 from catalyst import qjit
 
-from conftest import qml, U, U2, A
+from conftest import qml, PENNYLANE_VERSION, U, U2, A
 
 np.random.seed(42)
 
@@ -597,12 +597,11 @@ class TestStateApply:
         with pytest.raises(ValueError, match="Basis state must only consist of 0s and 1s"):
             dev.apply([qml.BasisState(np.array([-0.2, 4.2]), wires=[0, 1])])
 
-        # PennyLane 0.x: "State must be of length 1; got length 2"
-        # PennyLane 2: "State and wires must have the same length; got 1 wires but a state of length 2"
-        with pytest.raises(
-            ValueError,
-            match="State must be of length 1|State and wires must have the same length",
-        ):
+        if PENNYLANE_VERSION.startswith("2."):
+            message = "State and wires must have the same length"
+        else:
+            message = "State must be of length 1"
+        with pytest.raises(ValueError, match=message):
             dev.apply([qml.BasisState(np.array([0, 1]), wires=[0])])
 
 

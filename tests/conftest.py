@@ -14,13 +14,11 @@
 import numpy as np
 import pytest
 import os
-import sys
-from importlib.util import find_spec
 
-# The tests use the same PennyLane as the plugin (see pennylane_qrack/qrack_device.py):
-# PennyLane 0.x if it is already imported, otherwise PennyLane 2 (the `pennylane2`
-# package) when it is installed, else PennyLane 0.x.
-if sys.modules.get("pennylane") is None and find_spec("pennylane2") is not None:
+# The tests use the same PennyLane package as the plugin.
+from pennylane_qrack._pennylane import PENNYLANE_VERSION
+
+if PENNYLANE_VERSION.startswith("2."):
     import pennylane2 as qml
 else:
     import pennylane as qml

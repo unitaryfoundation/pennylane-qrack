@@ -50,12 +50,12 @@ PennyLane-Qrack requires the following libraries be installed:
 
 as well as the following Python packages:
 
-* `PennyLane <http://pennylane.readthedocs.io/>`__ >= 0.32, or PennyLane 2 (the ``pennylane2`` package, used when it is installed)
+* `PennyLane <http://pennylane.readthedocs.io/>`__ >= 0.39, or PennyLane 2 >= 2.0.0b1
 * `PyQrack <https://github.com/vm6502q/pyqrack>`__  >= 1.28.0
 
 with optional functionality provided by the following Python packages:
 
-* `Catalyst <https://docs.pennylane.ai/projects/catalyst/en/stable/index.html>`__ >= 0.7 (>= 0.16 with PennyLane 2)
+* `Catalyst <https://docs.pennylane.ai/projects/catalyst/en/stable/index.html>`__ >= 0.13 with PennyLane, or >= 0.16.0b3 with PennyLane 2
 
 
 If you currently do not have Python 3 installed, we recommend
