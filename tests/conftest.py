@@ -15,7 +15,13 @@ import numpy as np
 import pytest
 import os
 
-import pennylane as qml
+# The tests use the same PennyLane package as the plugin.
+from pennylane_qrack._pennylane import PENNYLANE_VERSION
+
+if PENNYLANE_VERSION.startswith("2."):
+    import pennylane2 as qml
+else:
+    import pennylane as qml
 
 
 np.random.seed(42)

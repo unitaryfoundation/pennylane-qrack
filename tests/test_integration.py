@@ -13,7 +13,7 @@
 # limitations under the License.
 """Tests that device integrates with PennyLane"""
 import numpy as np
-import pennylane as qml
+from conftest import qml
 from pennylane_qrack.qrack_device import QrackDevice
 from catalyst import qjit
 
@@ -32,7 +32,7 @@ class TestIntegration:
 
     def test_realloc(self):
         """Test that the Qrack device can reallocate after free."""
-        dev = QrackDevice(2, shots=int(1e6), isOpenCL=False)
+        dev = QrackDevice(2, isOpenCL=False)
 
         @qjit
         @qml.qnode(dev)
@@ -68,9 +68,25 @@ class TestIntegration:
         expected = np.array([np.sin(-theta) * np.sin(phi), np.sin(phi)])
         assert np.allclose(res, expected, atol=0.05)
 
+    def test_probs_with_observable_on_same_wire(self, tol):
+        """Test that computational basis probabilities are not rotated by the diagonalizing
+        gates of an observable on the same wire."""
+        dev = QrackDevice(2, isOpenCL=False)
+
+        theta = 0.432
+
+        @qml.qnode(dev)
+        def circuit():
+            qml.RY(theta, wires=[0])
+            return qml.probs(wires=0), qml.expval(qml.PauliX(wires=0))
+
+        probs, expval = circuit()
+        assert np.allclose(probs, [np.cos(theta / 2) ** 2, np.sin(theta / 2) ** 2], atol=tol)
+        assert np.allclose(expval, np.sin(theta), atol=tol)
+
     def test_expectation_qjit(self):
         """Test that expectation of a non-trivial circuit is correct."""
-        dev = QrackDevice(2, shots=int(1e6), isOpenCL=False)
+        dev = QrackDevice(2, isOpenCL=False)
 
         theta = 0.432
         phi = 0.123
