@@ -24,24 +24,18 @@ import itertools as it
 
 import numpy as np
 
-# PennyLane v0.42 introduced the `exceptions` module and will raise
-# deprecation warnings if they are imported from the top-level module.
-
-# This ensures backwards compatibility with older versions of PennyLane.
-try:
-    from pennylane.exceptions import DeviceError, QuantumFunctionError
-except (ModuleNotFoundError, ImportError) as import_error:
-    from pennylane import DeviceError, QuantumFunctionError
-
-from pennylane.devices import QubitDevice
-from pennylane.ops import (
+from ._pennylane import (
+    PENNYLANE_VERSION,
+    DeviceError,
+    QuantumFunctionError,
+    QubitDevice,
     StatePrep,
     BasisState,
     QubitUnitary,
     Adjoint,
+    split_non_commuting,
+    Wires,
 )
-from pennylane.transforms import split_non_commuting
-from pennylane.wires import Wires
 
 from pyqrack import QrackSimulator, Pauli
 
@@ -388,9 +382,12 @@ class QrackDevice(QubitDevice):
             return
 
         # translate op wire labels to consecutive wire labels used by the device
-        device_wires = self.map_wires(
-            (op.control_wires + op.wires) if op.control_wires else op.wires
-        )
+        if PENNYLANE_VERSION.startswith("2."):
+            # PennyLane 2 defines `control_wires` only on controlled operations
+            control_wires = getattr(op, "control_wires", None)
+        else:
+            control_wires = op.control_wires
+        device_wires = self.map_wires((control_wires + op.wires) if control_wires else op.wires)
 
         if opname in [
             "".join(p)

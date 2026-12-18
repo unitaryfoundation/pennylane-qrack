@@ -15,7 +15,7 @@
 import pytest
 
 import numpy as np
-import pennylane as qml
+from conftest import qml
 from pennylane_qrack.qrack_device import QrackDevice
 from pyqrack import QrackSimulator
 
