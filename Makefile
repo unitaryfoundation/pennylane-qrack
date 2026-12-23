@@ -34,7 +34,7 @@ help:
 build-deps:
 ifneq ($(OS),Windows_NT)
 ifeq ($(QRACK_PRESENT),)
-	git clone https://github.com/unitaryfund/qrack.git; cd qrack; git checkout a10631c1a9246837d40ae0195169a8ae98280296; cd ..
+	git clone https://github.com/unitaryfund/qrack.git; cd qrack; git checkout a9dd36e57e1232ceb3270fbe39c2675fbe399b89; cd ..
 endif
 	mkdir -p qrack/build
 ifeq ($(UNAME_S),Linux)
