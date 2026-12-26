@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <memory>
+#include <numeric>
 #include <random>
 #include <regex>
 #include <stdexcept>
@@ -56,6 +58,8 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
     std::mt19937 readout_rng;
     Qrack::QInterfacePtr qsim;
     std::map<QubitIdType, bitLenInt> qubit_map;
+    // Labels aren't reused while other qubits are still allocated.
+    QubitIdType next_label = 0;
     std::vector<QrackObservable> obs_cache;
     std::vector<Qrack::QInterfaceEngine> simulatorType;
 
@@ -96,6 +100,38 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
         return mask;
     }
 
+    // Phase factor of exp(i * phi) on the odd-parity subspace of two qubits, i.e. diag(1, d, d, 1)
+    void applyOddPhase(const std::vector<bitLenInt> &control_wires, const bitCapInt& controlPerm, const double phi,
+                       const bitLenInt q1, const bitLenInt q2)
+    {
+        const Qrack::complex phase((Qrack::real1)cos(phi), (Qrack::real1)sin(phi));
+        qsim->CNOT(q1, q2);
+        if (control_wires.empty()) {
+            qsim->Phase(Qrack::ONE_CMPLX, phase, q2);
+        } else {
+            qsim->UCPhase(control_wires, Qrack::ONE_CMPLX, phase, q2, controlPerm);
+        }
+        qsim->CNOT(q1, q2);
+    }
+
+    // exp(-i * theta / 2 * Z (x) Z (x) ... (x) Z)
+    void applyMultiRZ(const std::vector<bitLenInt> &control_wires, const bitCapInt& controlPerm, const double theta,
+                      const std::vector<bitLenInt> &wires)
+    {
+        const Qrack::complex bottomRight((Qrack::real1)cos(theta / 2), (Qrack::real1)sin(theta / 2));
+        for (size_t i = 1U; i < wires.size(); ++i) {
+            qsim->CNOT(wires[i - 1U], wires[i]);
+        }
+        if (control_wires.empty()) {
+            qsim->Phase(conj(bottomRight), bottomRight, wires.back());
+        } else {
+            qsim->UCPhase(control_wires, conj(bottomRight), bottomRight, wires.back(), controlPerm);
+        }
+        for (size_t i = wires.size() - 1U; i > 0U; --i) {
+            qsim->CNOT(wires[i - 1U], wires[i]);
+        }
+    }
+
     void applyNamedOperation(const std::string &name, const std::vector<bitLenInt> &wires,
                              const bool& inverse, const std::vector<double> &params)
     {
@@ -129,9 +165,7 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
                 }
             }
         } else if (name == "MultiRZ") {
-            for (const bitLenInt& target : wires) {
-                qsim->RZ(inverse ? -params[0U] : params[0U], target);
-            }
+            applyMultiRZ({}, Qrack::ZERO_BCI, inverse ? -params[0U] : params[0U], wires);
         } else if (name == "Hadamard") {
             for (const bitLenInt& target : wires) {
                 qsim->H(target);
@@ -162,18 +196,16 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
                 throw std::invalid_argument("ISWAP must have exactly two target qubits!");
             }
             if (inverse) {
-                qsim->ISwap(wires[0U], wires[1U]);
-            } else {
                 qsim->IISwap(wires[0U], wires[1U]);
+            } else {
+                qsim->ISwap(wires[0U], wires[1U]);
             }
         } else if (name == "PSWAP") {
             if (wires.size() != 2U) {
                 throw std::invalid_argument("PSWAP must have exactly two target qubits!");
             }
-            const std::vector<bitLenInt> c { wires[0U] };
-            qsim->CU(c, wires[1U], ZERO_R1, ZERO_R1, inverse ? -params[0U] : params[0U]);
+            applyOddPhase({}, Qrack::ZERO_BCI, inverse ? -params[0U] : params[0U], wires[0U], wires[1U]);
             qsim->Swap(wires[0U], wires[1U]);
-            qsim->CU(c, wires[1U], ZERO_R1, ZERO_R1, inverse ? -params[0U] : params[0U]);
         } else if (name == "PhaseShift") {
             const Qrack::complex bottomRight = exp(Qrack::I_CMPLX * (Qrack::real1)(inverse ? -params[0U] : params[0U]));
             for (const bitLenInt& target : wires) {
@@ -238,13 +270,12 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
         }
 
         QRACK_CONST Qrack::complex NEG_1_CMPLX(-ONE_R1, ZERO_R1);
-        QRACK_CONST Qrack::complex NEG_I_CMPLX(ZERO_R1, ONE_R1);
+        QRACK_CONST Qrack::complex NEG_I_CMPLX(ZERO_R1, -ONE_R1);
         QRACK_CONST Qrack::complex SQRT1_2_CMPLX(Qrack::SQRT1_2_R1, ZERO_R1);
         QRACK_CONST Qrack::complex NEG_SQRT1_2_CMPLX(-Qrack::SQRT1_2_R1, ZERO_R1);
-        QRACK_CONST Qrack::complex SQRTI_2_CMPLX(ZERO_R1, Qrack::SQRT1_2_R1);
-        QRACK_CONST Qrack::complex NEG_SQRTI_2_CMPLX(ZERO_R1, -Qrack::SQRT1_2_R1);
-        const Qrack::complex QBRTI_2_CMPLX(ZERO_R1, sqrt(Qrack::SQRT1_2_R1));
-        const Qrack::complex NEG_QBRTI_2_CMPLX(ZERO_R1, sqrt(-Qrack::SQRT1_2_R1));
+        // exp(i * pi / 4) and its conjugate
+        QRACK_CONST Qrack::complex T_CMPLX(Qrack::SQRT1_2_R1, Qrack::SQRT1_2_R1);
+        QRACK_CONST Qrack::complex ADJ_T_CMPLX(Qrack::SQRT1_2_R1, -Qrack::SQRT1_2_R1);
 
         QRACK_CONST Qrack::complex pauliX[4U] = { Qrack::ZERO_CMPLX, Qrack::ONE_CMPLX, Qrack::ONE_CMPLX, Qrack::ZERO_CMPLX };
         QRACK_CONST Qrack::complex pauliY[4U] = { Qrack::ZERO_CMPLX, NEG_I_CMPLX, Qrack::I_CMPLX, Qrack::ZERO_CMPLX };
@@ -273,21 +304,18 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
                 qsim->UCMtrx(control_wires, inverse ? iSqrtX : sqrtX, target, controlPerm);
             }
         } else if (name == "MultiRZ") {
-            const Qrack::complex bottomRight = exp(Qrack::I_CMPLX * (Qrack::real1)((inverse ? -params[0U] : params[0U]) / 2));
-            for (const bitLenInt& target : wires) {
-                qsim->UCPhase(control_wires, conj(bottomRight), bottomRight, target, controlPerm);
-            }
+            applyMultiRZ(control_wires, controlPerm, inverse ? -params[0U] : params[0U], wires);
         } else if (name == "Hadamard") {
             for (const bitLenInt& target : wires) {
                 qsim->UCMtrx(control_wires, hadamard, target, controlPerm);
             }
         } else if (name == "S") {
             for (const bitLenInt& target : wires) {
-                qsim->UCPhase(control_wires, Qrack::ONE_CMPLX, inverse ? NEG_SQRTI_2_CMPLX : SQRTI_2_CMPLX, target, controlPerm);
+                qsim->UCPhase(control_wires, Qrack::ONE_CMPLX, inverse ? NEG_I_CMPLX : Qrack::I_CMPLX, target, controlPerm);
             }
         } else if (name == "T") {
             for (const bitLenInt& target : wires) {
-                qsim->UCPhase(control_wires, Qrack::ONE_CMPLX, inverse ? NEG_QBRTI_2_CMPLX : QBRTI_2_CMPLX, target, controlPerm);
+                qsim->UCPhase(control_wires, Qrack::ONE_CMPLX, inverse ? ADJ_T_CMPLX : T_CMPLX, target, controlPerm);
             }
         } else if ((name == "SWAP") || (name == "CSWAP")) {
             if (wires.size() != 2U) {
@@ -329,11 +357,21 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
                 qsim->UCPhase(control_wires, Qrack::ONE_CMPLX, bottomRight, target, controlPerm);
             }
         } else if (name == "PSWAP") {
-            std::vector<bitLenInt> c(control_wires);
-            c.push_back(wires[0U]);
-            qsim->CU(c, wires[1U], ZERO_R1, ZERO_R1, inverse ? -params[0U] : params[0U]);
+            if (wires.size() != 2U) {
+                throw std::invalid_argument("PSWAP must have exactly two target qubits!");
+            }
+            applyOddPhase(control_wires, controlPerm, inverse ? -params[0U] : params[0U], wires[0U], wires[1U]);
+            for (bitLenInt i = 0U; i < control_wires.size(); ++i) {
+                if (!control_values[i]) {
+                    qsim->X(control_wires[i]);
+                }
+            }
             qsim->CSwap(control_wires, wires[0U], wires[1U]);
-            qsim->CU(c, wires[1U], ZERO_R1, ZERO_R1, inverse ? -params[0U] : params[0U]);
+            for (bitLenInt i = 0U; i < control_wires.size(); ++i) {
+                if (!control_values[i]) {
+                    qsim->X(control_wires[i]);
+                }
+            }
         } else if ((name == "RX") || (name == "CRX")) {
             const Qrack::real1 cosine = (Qrack::real1)cos((inverse ? -params[0U] : params[0U]) / 2);
             const Qrack::real1 sine = (Qrack::real1)sin((inverse ? -params[0U] : params[0U]) / 2);
@@ -507,9 +545,9 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
     QrackDevice &operator=(QuantumDevice &&) = delete;
 
     auto AllocateQubit() -> QubitIdType override {
-        const QubitIdType label = qsim->GetQubitCount();
+        const QubitIdType label = next_label++;
+        qubit_map[label] = qsim->GetQubitCount();
         qsim->Allocate(1U);
-        qubit_map[label] = (bitLenInt)label;
         return label;
     }
     auto AllocateQubits(size_t num_qubits) -> std::vector<QubitIdType> override {
@@ -572,27 +610,38 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
         return -1;
     }
     auto Measure(QubitIdType id, std::optional<int> postselect) -> Result override {
-        bool *ret = (bool *)malloc(sizeof(bool));
-        if (postselect.has_value()) {
-            *ret = qsim->ForceM(id, postselect.value());
-        } else {
-            *ret = qsim->M(id);
-        }
-        return ret;
+        // The runtime doesn't free results.
+        static bool results[2U]{ QRACK_RESULT_FALSE_CONST, QRACK_RESULT_TRUE_CONST };
+        const bitLenInt q = getDeviceWires({ id })[0U];
+        const bool ret = postselect.has_value() ? qsim->ForceM(q, postselect.value() != 0) : qsim->M(q);
+        return &(results[ret ? 1U : 0U]);
     }
 
     void ReleaseQubit(QubitIdType label) override
     {
         // Measure to prevent denormalization
-        const bitLenInt id = qubit_map[label];
+        const bitLenInt id = getDeviceWires({ label })[0U];
         qsim->M(id);
         // Deallocate
         qsim->Dispose(id, 1U);
+        // Every qubit after this one moves down by one index.
+        qubit_map.erase(label);
+        for (auto& entry : qubit_map) {
+            if (entry.second > id) {
+                --entry.second;
+            }
+        }
     }
     void ReleaseQubits(const std::vector<QubitIdType> &qubits) override
     {
         if (qubits.size() == qsim->GetQubitCount()) {
             qsim = QSIM_CONFIG(0U);
+            if (noise_param > ZERO_R1) {
+                qsim->SetNoiseParameter(noise_param);
+            }
+            qubit_map.clear();
+            next_label = 0;
+            obs_cache.clear();
             return;
         }
 
@@ -776,7 +825,7 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
 #if FPPOW == 6
         qsim->GetQuantumState(&(*(sv.begin())));
 #else
-        std::unique_ptr<Qrack::complex> _sv(new Qrack::complex[sv.size()]);
+        std::unique_ptr<Qrack::complex[]> _sv(new Qrack::complex[sv.size()]);
         qsim->GetQuantumState(_sv.get());
         std::copy(_sv.get(), _sv.get() + sv.size(), sv.begin());
 #endif
@@ -817,7 +866,7 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
 #if FPPOW == 6
         qsim->GetProbs(&(*(p.begin())));
 #else
-        std::unique_ptr<Qrack::real1> _p(new Qrack::real1[p.size()]);
+        std::unique_ptr<Qrack::real1[]> _p(new Qrack::real1[p.size()]);
         qsim->GetProbs(_p.get());
         std::copy(_p.get(), _p.get() + p.size(), p.begin());
 #endif
@@ -832,7 +881,7 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
 #if FPPOW == 6
         qsim->ProbBitsAll(dev_wires, &(*(p.begin())));
 #else
-        std::unique_ptr<Qrack::real1> _p(new Qrack::real1[p.size()]);
+        std::unique_ptr<Qrack::real1[]> _p(new Qrack::real1[p.size()]);
         qsim->ProbBitsAll(dev_wires, _p.get());
         std::copy(_p.get(), _p.get() + p.size(), p.begin());
 #endif
@@ -840,31 +889,22 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
     }
     void _SampleBody(const size_t numQubits, const std::map<bitCapInt, int>& q_samples, DataView<double, 2> &samples)
     {
+        // The map is sorted by outcome, but samples should come in random order.
+        std::vector<bitCapInt> outcomes;
+        for (const auto& q_sample : q_samples) {
+            outcomes.insert(outcomes.end(), (size_t)q_sample.second, q_sample.first);
+        }
+        std::shuffle(outcomes.begin(), outcomes.end(), readout_rng);
+
+        // Symmetric per-bit readout-flip noise channel: each output bit is XORed (`a != b` on bools) with an
+        // independent Bernoulli(readout_noise_prob) draw before being written.
+        const bool is_noisy = readout_noise_prob > ZERO_R1_F;
+        std::bernoulli_distribution bernoulli_dist(static_cast<double>(readout_noise_prob));
         auto samplesIter = samples.begin();
-        if (readout_noise_prob > ZERO_R1_F) {
-            // Symmetric per-bit readout-flip noise channel. Each output bit is
-            // XORed (`a != b` on bools) with an independent
-            // Bernoulli(readout_noise_prob) draw before being written.
-            std::bernoulli_distribution bernoulli_dist(static_cast<double>(readout_noise_prob));
-            for (auto q_samplesIter = q_samples.begin(); q_samplesIter != q_samples.end(); ++q_samplesIter) {
-                const bitCapInt sample = q_samplesIter->first;
-                int shots = q_samplesIter->second;
-                for (; shots > 0; --shots) {
-                    for (size_t wire = 0U; wire < numQubits; ++wire) {
-                        const bool clean_bit = bi_compare_0((sample >> wire) & 1U) != 0;
-                        *(samplesIter++) = (clean_bit != bernoulli_dist(readout_rng)) ? 1.0 : 0.0;
-                    }
-                }
-            }
-        } else {
-            for (auto q_samplesIter = q_samples.begin(); q_samplesIter != q_samples.end(); ++q_samplesIter) {
-                const bitCapInt sample = q_samplesIter->first;
-                int shots = q_samplesIter->second;
-                for (; shots > 0; --shots) {
-                    for (size_t wire = 0U; wire < numQubits; ++wire) {
-                        *(samplesIter++) = bi_compare_0((sample >> wire) & 1U) ? 1.0 : 0.0;
-                    }
-                }
+        for (const bitCapInt& sample : outcomes) {
+            for (size_t wire = 0U; wire < numQubits; ++wire) {
+                const bool clean_bit = bi_compare_0((sample >> wire) & 1U) != 0;
+                *(samplesIter++) = (clean_bit != (is_noisy && bernoulli_dist(readout_rng))) ? 1.0 : 0.0;
             }
         }
     }
@@ -882,7 +922,7 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
             bitCapInt sample = Qrack::ZERO_BCI;
             for (bitLenInt i = 0U; i < numQubits; ++i) {
                 if (bi_compare_0(rev_sample & Qrack::pow2(i)) != 0) {
-                    sample = sample | Qrack::pow2(numQubits - (i + 1U));
+                    sample = sample | Qrack::pow2(i);
                 }
             }
             const std::map<bitCapInt, int> q_samples{{sample, 1}};
@@ -913,7 +953,7 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
             bitCapInt sample = Qrack::ZERO_BCI;
             for (bitLenInt i = 0U; i < numQubits; ++i) {
                 if (bi_compare_0(rev_sample & Qrack::pow2(dev_wires[i])) != 0) {
-                    sample = sample | Qrack::pow2(numQubits - (i + 1U));
+                    sample = sample | Qrack::pow2(i);
                 }
             }
             const std::map<bitCapInt, int> q_samples{{sample, 1}};
@@ -984,7 +1024,7 @@ struct QrackDevice final : public Catalyst::Runtime::QuantumDevice {
         } else {
             std::vector<bitCapInt> qPowers(numQubits);
             for (bitLenInt i = 0U; i < qPowers.size(); ++i) {
-                qPowers[i] = Qrack::pow2(i);
+                qPowers[i] = Qrack::pow2(numQubits - (i + 1U));
             }
             q_samples = qsim->MultiShotMeasureMask(qPowers, shots);
         }

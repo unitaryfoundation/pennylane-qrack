@@ -24,6 +24,7 @@ if PENNYLANE_VERSION.startswith("2."):
         BasisState,
         QubitUnitary,
         Adjoint,
+        Conditional,
     )
     from pennylane2.transforms import split_non_commuting
     from pennylane2.wires import Wires
@@ -43,6 +44,7 @@ else:
         BasisState,
         QubitUnitary,
         Adjoint,
+        Conditional,
     )
     from pennylane.transforms import split_non_commuting
     from pennylane.wires import Wires

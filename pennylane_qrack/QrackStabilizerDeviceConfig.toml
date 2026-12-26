@@ -28,7 +28,6 @@ RZ                      = { properties = [ "invertible" ] }
 CNOT                    = { properties = [ "invertible" ] }
 SWAP                    = { properties = [ "invertible" ] }
 ISWAP                   = { properties = [ "invertible" ] }
-PSWAP                   = { properties = [ "invertible" ] }
 CY                      = { properties = [ "invertible" ] }
 CZ                      = { properties = [ "invertible" ] }
 Identity                = { properties = [ "controllable", "invertible" ] }

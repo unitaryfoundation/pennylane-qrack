@@ -33,12 +33,12 @@ from ._pennylane import (
     BasisState,
     QubitUnitary,
     Adjoint,
-    split_non_commuting,
     Wires,
 )
 
 from pyqrack import QrackSimulator, Pauli
 
+from ._base import QrackQubitDevice
 from ._version import __version__
 from sys import platform as _platform
 
@@ -46,7 +46,7 @@ from sys import platform as _platform
 tolerance = 1e-10
 
 
-class QrackDevice(QubitDevice):
+class QrackDevice(QrackQubitDevice):
     """Qrack device"""
 
     name = "Qrack device"
@@ -60,6 +60,7 @@ class QrackDevice(QubitDevice):
         "tensor_observables": True,
         "inverse_operations": True,
         "returns_state": True,
+        "supports_mid_measure": True,
     }
 
     _observable_map = {
@@ -77,6 +78,8 @@ class QrackDevice(QubitDevice):
         # "Hamiltonian": None,
         # "SparseHamiltonian": None
     }
+
+    _pauli_z = Pauli.PauliZ
 
     observables = _observable_map.keys()
     operations = {
@@ -140,6 +143,12 @@ class QrackDevice(QubitDevice):
         "C(CPhase)",
         "MultiControlledX",
         "C(MultiControlledX)",
+        "Adjoint(S)",
+        "Adjoint(T)",
+        "Adjoint(SX)",
+        "Adjoint(ISWAP)",
+        "MidMeasure",
+        "MidMeasureMP",
     }
 
     config_filepath = pathlib.Path(
@@ -242,37 +251,13 @@ class QrackDevice(QubitDevice):
             )
         return super().execute(circuit, **kwargs)
 
-    def batch_transform(self, circuit):
-        # `apply` rotates the state into the eigenbasis of the observables. A measurement in the
-        # computational basis on a wire that an observable also uses, e.g. `probs(wires=0)` next
-        # to `expval(PauliX(0))`, would see the rotated state, so it gets a separate circuit.
-        has_obs = any(m.obs is not None for m in circuit.measurements)
-        if not (has_obs and circuit.samples_computational_basis):
-            return super().batch_transform(circuit)
-        circuits, split_fn = split_non_commuting(circuit)
-        if len(circuits) == 1:
-            return super().batch_transform(circuit)
-
-        batches = []
-        for split_circuit in circuits:
-            batches.append(super().batch_transform(split_circuit))
-
-        def processing_fn(results):
-            split_results = []
-            for batch, batch_fn in batches:
-                split_results.append(batch_fn(results[: len(batch)]))
-                results = results[len(batch) :]
-            return split_fn(split_results)
-
-        return [t for batch, _ in batches for t in batch], processing_fn
-
     def _reverse_state(self):
         end = self.num_wires - 1
         mid = self.num_wires >> 1
         for i in range(mid):
             self._state.swap(i, end - i)
 
-    def apply(self, operations, rotations=None, **kwargs):
+    def apply(self, operations, rotations=None, mid_measurements=None, postselect_mode=None, **kwargs):
         """Apply the circuit operations to the state.
 
         This method serves as an auxiliary method to :meth:`~.QrackDevice.apply`.
@@ -281,28 +266,30 @@ class QrackDevice(QubitDevice):
             operations (List[pennylane.Operation]): operations to be applied
             rotations (List[pennylane.Operation]): operations that rotate the circuit
                 into the eigenbasis of the observables, applied after ``operations``
+            mid_measurements (dict): outcomes of mid-circuit measurements, filled in by this method
+            postselect_mode (str): "fill-shots" to force post-selected outcomes, else they invalidate the shot
         """
 
         self._circuit = self._circuit + operations + list(rotations or [])
-        if self.noise == 0:
-            self._apply()
+        # (With mid-circuit measurements, PennyLane already executes the circuit once per shot.)
+        if (self.noise == 0) or (mid_measurements is not None):
+            self._apply_operations(self._circuit, mid_measurements, postselect_mode)
             self._circuit = []
         # else: Defer application until shots or expectation values are requested
 
-    def _apply(self):
-        for op in self._circuit:
-            if isinstance(op, StatePrep):
-                self._apply_state_prep(op)
-            elif isinstance(op, BasisState):
-                self._apply_basis_state(op)
-            elif isinstance(op, QubitUnitary):
-                if len(op.wires) > 1:
-                    raise DeviceError(
-                        f"Operation {op.name} is not supported on a {self.short_name} device, except for single wires."
-                    )
-                self._apply_qubit_unitary(op)
-            else:
-                self._apply_gate(op)
+    def _apply_operation(self, op):
+        if isinstance(op, StatePrep):
+            self._apply_state_prep(op)
+        elif isinstance(op, BasisState):
+            self._apply_basis_state(op)
+        elif isinstance(op, QubitUnitary):
+            if len(op.wires) > 1:
+                raise DeviceError(
+                    f"Operation {op.name} is not supported on a {self.short_name} device, except for single wires."
+                )
+            self._apply_qubit_unitary(op)
+        else:
+            self._apply_gate(op)
 
     def _expand_state(self, state_vector, wires):
         """Expands state vector to more wires"""
@@ -368,19 +355,6 @@ class QrackDevice(QubitDevice):
 
         par = op.parameters
 
-        if opname == "MultiRZ":
-            device_wires = self.map_wires(op.wires)
-            for q in device_wires:
-                self._state.r(Pauli.PauliZ, par[0], q)
-            return
-
-        if opname == "C(MultiRZ)":
-            device_wires = self.map_wires(op.wires)
-            control_wires = self.map_wires(op.control_wires)
-            for q in device_wires:
-                self._state.mcr(Pauli.PauliZ, par[0], control_wires, q)
-            return
-
         # translate op wire labels to consecutive wire labels used by the device
         if PENNYLANE_VERSION.startswith("2."):
             # PennyLane 2 defines `control_wires` only on controlled operations
@@ -388,6 +362,16 @@ class QrackDevice(QubitDevice):
         else:
             control_wires = op.control_wires
         device_wires = self.map_wires((control_wires + op.wires) if control_wires else op.wires)
+
+        if opname in ["MultiRZ", "MultiRZ.inv", "C(MultiRZ)", "C(MultiRZ).inv"]:
+            # (The control wires come first.)
+            n_controls = len(op.control_wires) if opname.startswith("C(") else 0
+            self._apply_multi_rz(
+                device_wires.labels[:n_controls],
+                -par[0] if ".inv" in opname else par[0],
+                device_wires.labels[n_controls:],
+            )
+            return
 
         if opname in [
             "".join(p)
@@ -398,6 +382,7 @@ class QrackDevice(QubitDevice):
                     "CNOT",
                     "C(CNOT)",
                     "MultiControlledX",
+                    "C(MultiControlledX)",
                     "C(PauliX)",
                 ],
                 ["", ".inv"],
@@ -453,17 +438,14 @@ class QrackDevice(QubitDevice):
             theta = par[1]
             omega = par[2]
             if ".inv" in opname:
-                tmp = phi
-                phi = -omega
-                theta = -theta
-                omega = -phi
+                phi, theta, omega = -omega, -theta, -phi
             c = math.cos(theta / 2)
             s = math.sin(theta / 2)
             mtrx = [
                 cmath.exp(-0.5j * (phi + omega)) * c,
-                cmath.exp(0.5j * (phi - omega)) * s,
+                -cmath.exp(0.5j * (phi - omega)) * s,
                 cmath.exp(-0.5j * (phi - omega)) * s,
-                cmath.exp(0.5j * (phi + omega)) * np.cos(theta / 2),
+                cmath.exp(0.5j * (phi + omega)) * c,
             ]
             self._state.mcmtrx(device_wires.labels[:-1], mtrx, device_wires.labels[-1])
         elif opname in ["SWAP", "SWAP.inv"]:
@@ -472,38 +454,20 @@ class QrackDevice(QubitDevice):
             self._state.iswap(device_wires.labels[0], device_wires.labels[1])
         elif opname == "ISWAP.inv":
             self._state.adjiswap(device_wires.labels[0], device_wires.labels[1])
-        elif opname == "C(ISWAP)":
-            self._state.mcu(device_wires.labels[:-1], device_wires.labels[-1], 0, 0, 1j)
-            self._state.cswap(
-                device_wires.labels[:-2],
+        elif opname in ["PSWAP", "PSWAP.inv"]:
+            phi = -par[0] if ".inv" in opname else par[0]
+            self._apply_odd_phase([], phi, device_wires.labels[0], device_wires.labels[1])
+            self._state.swap(device_wires.labels[0], device_wires.labels[1])
+        elif opname in ["C(ISWAP)", "C(ISWAP).inv", "C(PSWAP)", "C(PSWAP).inv"]:
+            phi = par[0] if "PSWAP" in opname else (math.pi / 2)
+            controls = device_wires.labels[:-2]
+            self._apply_odd_phase(
+                controls,
+                -phi if ".inv" in opname else phi,
                 device_wires.labels[-2],
                 device_wires.labels[-1],
             )
-            self._state.mcu(device_wires.labels[:-1], device_wires.labels[-1], 0, 0, 1j)
-        elif opname == "C(ISWAP).inv":
-            self._state.mcu(device_wires.labels[:-1], device_wires.labels[-1], 0, 0, -1j)
-            self._state.cswap(
-                device_wires.labels[:-2],
-                device_wires.labels[-2],
-                device_wires.labels[-1],
-            )
-            self._state.mcu(device_wires.labels[:-1], device_wires.labels[-1], 0, 0, -1j)
-        elif opname == "C(PSWAP)":
-            self._state.mcu(device_wires.labels[:-1], device_wires.labels[-1], 0, 0, par[0])
-            self._state.cswap(
-                device_wires.labels[:-2],
-                device_wires.labels[-2],
-                device_wires.labels[-1],
-            )
-            self._state.mcu(device_wires.labels[:-1], device_wires.labels[-1], 0, 0, par[0])
-        elif opname == "C(PSWAP).inv":
-            self._state.mcu(device_wires.labels[:-1], device_wires.labels[-1], 0, 0, -par[0])
-            self._state.cswap(
-                device_wires.labels[:-2],
-                device_wires.labels[-2],
-                device_wires.labels[-1],
-            )
-            self._state.mcu(device_wires.labels[:-1], device_wires.labels[-1], 0, 0, -par[0])
+            self._state.cswap(controls, device_wires.labels[-2], device_wires.labels[-1])
         elif opname in ["CY", "CY.inv", "C(CY)", "C(CY).inv"]:
             self._state.mcy(device_wires.labels[:-1], device_wires.labels[-1])
         elif opname in ["CZ", "CZ.inv", "C(CZ)", "C(CZ).inv"]:
@@ -534,30 +498,18 @@ class QrackDevice(QubitDevice):
         elif opname == "RX.inv":
             for label in device_wires.labels:
                 self._state.r(Pauli.PauliX, -par[0], label)
-        elif opname in ["CRX", "C(RX)", "C(CRX)"]:
-            self._state.mcr(Pauli.PauliX, par[0], device_wires.labels[:-1], device_wires.labels[-1])
-        elif opname in ["CRX.inv", "C(RX).inv", "C(CRX).inv"]:
-            self._state.mcr(Pauli.PauliX, par[0], device_wires.labels[:-1], device_wires.labels[-1])
         elif opname == "RY":
             for label in device_wires.labels:
                 self._state.r(Pauli.PauliY, par[0], label)
         elif opname == "RY.inv":
             for label in device_wires.labels:
                 self._state.r(Pauli.PauliY, -par[0], label)
-        elif opname in ["CRY", "C(RY)", "C(CRY)"]:
-            self._state.mcr(Pauli.PauliY, par[0], device_wires.labels[:-1], device_wires.labels[-1])
-        elif opname in ["CRY.inv", "C(RY).inv", "C(CRY).inv"]:
-            self._state.mcr(Pauli.PauliY, par[0], device_wires.labels[:-1], device_wires.labels[-1])
         elif opname == "RZ":
             for label in device_wires.labels:
                 self._state.r(Pauli.PauliZ, par[0], label)
         elif opname == "RZ.inv":
             for label in device_wires.labels:
                 self._state.r(Pauli.PauliZ, -par[0], label)
-        elif opname in ["CRZ", "C(RZ)", "C(CRZ)"]:
-            self._state.mcr(Pauli.PauliZ, par[0], device_wires.labels[:-1], device_wires.labels[-1])
-        elif opname in ["CRZ.inv", "C(RZ).inv", "C(CRZ).inv"]:
-            self._state.mcr(Pauli.PauliY, par[0], device_wires.labels[:-1], device_wires.labels[-1])
         elif opname in ["PauliX", "PauliX.inv"]:
             for label in device_wires.labels:
                 self._state.x(label)
@@ -584,6 +536,12 @@ class QrackDevice(QubitDevice):
                 [(1 + 1j) / 2, (1 - 1j) / 2, (1 - 1j) / 2, (1 + 1j) / 2],
                 device_wires.labels[-1],
             )
+        elif opname == "C(SX).inv":
+            self._state.mcmtrx(
+                device_wires.labels[:-1],
+                [(1 - 1j) / 2, (1 + 1j) / 2, (1 + 1j) / 2, (1 - 1j) / 2],
+                device_wires.labels[-1],
+            )
         elif opname == "PhaseShift":
             p_mtrx = [1, 0, 0, cmath.exp(1j * par[0])]
             for label in device_wires.labels:
@@ -593,13 +551,13 @@ class QrackDevice(QubitDevice):
             for label in device_wires.labels:
                 self._state.mtrx(ip_mtrx, label)
         elif opname == "C(PhaseShift)":
-            self._state.mtrx(
+            self._state.mcmtrx(
                 device_wires.labels[:-1],
                 [1, 0, 0, cmath.exp(1j * par[0])],
                 device_wires.labels[-1],
             )
         elif opname == "C(PhaseShift).inv":
-            self._state.mtrx(
+            self._state.mcmtrx(
                 device_wires.labels[:-1],
                 [1, 0, 0, cmath.exp(1j * -par[0])],
                 device_wires.labels[-1],
@@ -727,14 +685,6 @@ class QrackDevice(QubitDevice):
         # estimate the ev
         return np.mean(self.sample(observable))
 
-    def _generate_sample(self):
-        rev_sample = self._state.m_all()
-        sample = 0
-        for i in range(self.num_wires):
-            if (rev_sample & (1 << i)) > 0:
-                sample |= 1 << (self.num_wires - (i + 1))
-        return sample
-
     def generate_samples(self):
         if self.shots is None:
             raise QuantumFunctionError(
@@ -742,29 +692,24 @@ class QrackDevice(QubitDevice):
                 "when using sample-based measurements."
             )
 
-        if self.noise != 0:
+        if self._circuit:
             samples = []
             for _ in range(self.shots):
                 self._state.reset_all()
-                self._apply()
+                self._apply_operations(self._circuit)
                 samples.append(self._generate_sample())
-            self._samples = QubitDevice.states_to_binary(np.array(samples), self.num_wires)
+            self._samples = self._to_binary(samples)
             self._circuit = []
 
             return self._samples
 
         if self.shots == 1:
-            self._samples = QubitDevice.states_to_binary(
-                np.array([self._generate_sample()]), self.num_wires
-            )
+            self._samples = self._to_binary([self._generate_sample()])
 
             return self._samples
 
-        # QubitDevice.states_to_binary() doesn't work for >64qb. (Fix by Elara, the custom OpenAI GPT)
         samples = self._state.measure_shots(list(range(self.num_wires - 1, -1, -1)), self.shots)
-        self._samples = np.array(
-            [list(format(b, f"0{self.num_wires}b")) for b in samples], dtype=np.int8
-        )
+        self._samples = self._to_binary(samples)
 
         return self._samples
 
