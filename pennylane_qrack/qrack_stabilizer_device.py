@@ -31,11 +31,13 @@ from ._pennylane import (
     QubitDevice,
     BasisState,
     Adjoint,
+    Conditional,
     Wires,
 )
 
 from pyqrack import QrackStabilizer, Pauli
 
+from ._base import QrackQubitDevice
 from ._version import __version__
 from sys import platform as _platform
 
@@ -43,7 +45,7 @@ from sys import platform as _platform
 tolerance = 1e-10
 
 
-class QrackStabilizerDevice(QubitDevice):
+class QrackStabilizerDevice(QrackQubitDevice):
     """Qrack Stabilizer device"""
 
     name = "Qrack stabilizer device"
@@ -57,6 +59,7 @@ class QrackStabilizerDevice(QubitDevice):
         "tensor_observables": True,
         "inverse_operations": True,
         "returns_state": True,
+        "supports_mid_measure": True,
     }
 
     _observable_map = {
@@ -75,13 +78,14 @@ class QrackStabilizerDevice(QubitDevice):
         # "SparseHamiltonian": None
     }
 
+    _pauli_z = Pauli.PauliZ
+
     observables = _observable_map.keys()
     operations = {
         "Identity",
         "C(Identity)",
         "SWAP",
         "ISWAP",
-        "PSWAP",
         "CNOT",
         "CY",
         "CZ",
@@ -96,7 +100,16 @@ class QrackStabilizerDevice(QubitDevice):
         "SX",
         "T",
         "RZ",
+        "Adjoint(S)",
+        "Adjoint(T)",
+        "Adjoint(SX)",
+        "Adjoint(ISWAP)",
+        "MidMeasure",
+        "MidMeasureMP",
     }
+
+    # (More controls aren't Clifford.)
+    _max_controls = 1
 
     config_filepath = pathlib.Path(
         os.path.dirname(sys.modules[__name__].__file__) + "/QrackStabilizerDeviceConfig.toml"
@@ -108,7 +121,6 @@ class QrackStabilizerDevice(QubitDevice):
         self._state = QrackStabilizer(self.num_wires)
         self.device_kwargs = {}
         self._circuit = []
-        self._is_nc = False
 
     def _reverse_state(self):
         end = self.num_wires - 1
@@ -116,22 +128,48 @@ class QrackStabilizerDevice(QubitDevice):
         for i in range(mid):
             self._state.swap(i, end - i)
 
-    def apply(self, operations, **kwargs):
-        self._circuit = self._circuit + operations
-        for op in operations:
-            opname = op.name
-            if isinstance(op, Adjoint):
-                op = op.base
-                opname = op.name + ".inv"
-            if opname in ["T", "T.inv", "RZ", "RZ.inv"]:
-                self._is_nc = True
+    @staticmethod
+    def _is_non_clifford(op):
+        if isinstance(op, Conditional):
+            op = op.base
+        if isinstance(op, Adjoint):
+            op = op.base
+        if op.name == "RZ":
+            quarter_turns = float(op.parameters[0]) / (math.pi / 2)
+            return not math.isclose(quarter_turns, round(quarter_turns), abs_tol=tolerance)
+        return op.name == "T"
 
-    def _apply(self):
-        for op in self._circuit:
-            if isinstance(op, BasisState):
-                self._apply_basis_state(op)
-            else:
-                self._apply_gate(op)
+    def apply(self, operations, rotations=None, mid_measurements=None, postselect_mode=None, **kwargs):
+        """Apply the circuit operations to the state.
+
+        Non-Clifford gates are rounded at random to Clifford gates, so a circuit that has any must be
+        applied again for each shot.
+
+        Args:
+            operations (List[pennylane.Operation]): operations to be applied
+            rotations (List[pennylane.Operation]): operations that rotate the circuit
+                into the eigenbasis of the observables, applied after ``operations``
+            mid_measurements (dict): outcomes of mid-circuit measurements, filled in by this method
+            postselect_mode (str): "fill-shots" to force post-selected outcomes, else they invalidate the shot
+        """
+        self._circuit = self._circuit + operations + list(rotations or [])
+        # (With mid-circuit measurements, PennyLane already executes the circuit once per shot.)
+        if (mid_measurements is None) and any(self._is_non_clifford(op) for op in self._circuit):
+            if self.shots is None:
+                self._circuit = []
+                raise DeviceError(
+                    f"The {self.short_name} device needs a finite number of shots for non-Clifford gates."
+                )
+            # Defer application until shots are requested
+            return
+        self._apply_operations(self._circuit, mid_measurements, postselect_mode)
+        self._circuit = []
+
+    def _apply_operation(self, op):
+        if isinstance(op, BasisState):
+            self._apply_basis_state(op)
+        else:
+            self._apply_gate(op)
 
     def _apply_basis_state(self, op):
         """Initialize a basis state"""
@@ -214,11 +252,11 @@ class QrackStabilizerDevice(QubitDevice):
         elif opname == "SX":
             half_pi = math.pi / 2
             for label in device_wires.labels:
-                self._state.u(label, half_pi, -half_pi, half.pi)
+                self._state.u(label, half_pi, -half_pi, half_pi)
         elif opname == "SX.inv":
             half_pi = math.pi / 2
             for label in device_wires.labels:
-                self._state.u(label, -half_pi, -half.pi, half_pi)
+                self._state.u(label, -half_pi, -half_pi, half_pi)
         elif opname == "T":
             for label in device_wires.labels:
                 self._state.t(label)
@@ -268,25 +306,11 @@ class QrackStabilizerDevice(QubitDevice):
                 b = [self._observable_map[observable.name]]
 
             if None not in b:
-                # This will trigger Gaussian elimination,
-                # so it only happens once.
-                self._state.try_separate_1qb(0)
-                # It's cheap to clone a stabilizer,
-                # but we don't want to have to transform
-                # back after terminal measurement.
-                state_clone = self._state.clone()
-
+                # `apply` has rotated the state into the eigenbasis of the observable,
+                # in which every non-identity Pauli factor is measured as PauliZ.
+                b = [Pauli.PauliI if p == Pauli.PauliI else Pauli.PauliZ for p in b]
                 q = self.map_wires(observable.wires)
-                for qb, base in zip(q, b):
-                    match base:
-                        case Pauli.PauliX:
-                            state_clone.h(qb)
-                        case Pauli.PauliY:
-                            state_clone.adjs(qb)
-                            state_clone.h(qb)
-                b = [Pauli.PauliZ] * len(b)
-
-                return self._state.pauli_expectation(q, b)
+                return self._state.pauli_expectation(list(q), b)
 
             # exact expectation value
             if callable(observable.eigvals):
@@ -299,14 +323,6 @@ class QrackStabilizerDevice(QubitDevice):
         # estimate the ev
         return np.mean(self.sample(observable))
 
-    def _generate_sample(self):
-        rev_sample = self._state.m_all()
-        sample = 0
-        for i in range(self.num_wires):
-            if (rev_sample & (1 << i)) > 0:
-                sample |= 1 << (self.num_wires - (i + 1))
-        return sample
-
     def generate_samples(self):
         if self.shots is None:
             raise QuantumFunctionError(
@@ -314,38 +330,35 @@ class QrackStabilizerDevice(QubitDevice):
                 "when using sample-based measurements."
             )
 
-            return self._samples
-
-        if self._is_nc:
+        if self._circuit:
             samples = []
             for _ in range(self.shots):
                 self._state.reset_all()
-                self._apply()
+                self._apply_operations(self._circuit)
                 samples.append(self._generate_sample())
-            self._samples = QubitDevice.states_to_binary(np.array(samples), self.num_wires)
+            self._samples = self._to_binary(samples)
             self._circuit = []
 
             return self._samples
 
-        self._state.reset_all()
-        self._apply()
-
         if self.shots == 1:
-            self._samples = QubitDevice.states_to_binary(
-                np.array([self._generate_sample()]), self.num_wires
-            )
+            self._samples = self._to_binary([self._generate_sample()])
 
             return self._samples
 
-        # QubitDevice.states_to_binary() doesn't work for >64qb. (Fix by Elara, the custom OpenAI GPT)
         samples = self._state.measure_shots(list(range(self.num_wires - 1, -1, -1)), self.shots)
-        self._samples = np.array(
-            [list(format(b, f"0{self.num_wires}b")) for b in samples], dtype=np.int8
-        )
+        self._samples = self._to_binary(samples)
 
         return self._samples
 
+    @property
+    def state(self):
+        # returns the state after all operations are applied
+        self._reverse_state()
+        o = self._state.out_ket()
+        self._reverse_state()
+        return o
+
     def reset(self):
-        for i in range(self.num_wires):
-            if self._state.m(i):
-                self._state.x(i)
+        self._state.reset_all()
+        self._circuit = []

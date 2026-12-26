@@ -36,6 +36,7 @@ from ._pennylane import (
 
 from pyqrack import QrackAceBackend, Pauli
 
+from ._base import QrackQubitDevice
 from ._version import __version__
 from sys import platform as _platform
 
@@ -43,7 +44,7 @@ from sys import platform as _platform
 tolerance = 1e-10
 
 
-class QrackAceDevice(QubitDevice):
+class QrackAceDevice(QrackQubitDevice):
     """Qrack Ace device"""
 
     name = "Qrack Ace device"
@@ -57,6 +58,7 @@ class QrackAceDevice(QubitDevice):
         "tensor_observables": True,
         "inverse_operations": True,
         "returns_state": False,
+        "supports_mid_measure": True,
     }
 
     _observable_map = {
@@ -74,6 +76,8 @@ class QrackAceDevice(QubitDevice):
         # "Hamiltonian": None,
         # "SparseHamiltonian": None
     }
+
+    _pauli_z = Pauli.PauliZ
 
     observables = _observable_map.keys()
     operations = {
@@ -102,7 +106,16 @@ class QrackAceDevice(QubitDevice):
         "PhaseShift",
         "U3",
         "Rot",
+        "Adjoint(S)",
+        "Adjoint(T)",
+        "Adjoint(SX)",
+        "Adjoint(ISWAP)",
+        "MidMeasure",
+        "MidMeasureMP",
     }
+
+    # (Every control but one would have to share a patch with the target.)
+    _max_controls = 1
 
     config_filepath = pathlib.Path(
         os.path.dirname(sys.modules[__name__].__file__) + "/QrackAceDeviceConfig.toml"
@@ -196,27 +209,31 @@ class QrackAceDevice(QubitDevice):
         for i in range(mid):
             self._state.swap(i, end - i)
 
-    def apply(self, operations, **kwargs):
+    def apply(self, operations, rotations=None, mid_measurements=None, postselect_mode=None, **kwargs):
         """Apply the circuit operations to the state.
 
         This method serves as an auxiliary method to :meth:`~.QrackDevice.apply`.
 
         Args:
             operations (List[pennylane.Operation]): operations to be applied
+            rotations (List[pennylane.Operation]): operations that rotate the circuit
+                into the eigenbasis of the observables, applied after ``operations``
+            mid_measurements (dict): outcomes of mid-circuit measurements, filled in by this method
+            postselect_mode (str): "fill-shots" to force post-selected outcomes, else they invalidate the shot
         """
 
-        self._circuit = self._circuit + operations
-        if self.noise == 0:
-            self._apply()
+        self._circuit = self._circuit + operations + list(rotations or [])
+        # (With mid-circuit measurements, PennyLane already executes the circuit once per shot.)
+        if (self.noise == 0) or (mid_measurements is not None):
+            self._apply_operations(self._circuit, mid_measurements, postselect_mode)
             self._circuit = []
         # else: Defer application until shots or expectation values are requested
 
-    def _apply(self):
-        for op in self._circuit:
-            if isinstance(op, BasisState):
-                self._apply_basis_state(op)
-            else:
-                self._apply_gate(op)
+    def _apply_operation(self, op):
+        if isinstance(op, BasisState):
+            self._apply_basis_state(op)
+        else:
+            self._apply_gate(op)
 
     def _apply_basis_state(self, op):
         """Initialize a basis state"""
@@ -245,12 +262,6 @@ class QrackAceDevice(QubitDevice):
 
         par = op.parameters
 
-        if opname == "MultiRZ":
-            device_wires = self.map_wires(op.wires)
-            for q in device_wires:
-                self._state.r(Pauli.PauliZ, par[0], q)
-            return
-
         # translate op wire labels to consecutive wire labels used by the device
         if PENNYLANE_VERSION.startswith("2."):
             # PennyLane 2 defines `control_wires` only on controlled operations
@@ -258,6 +269,10 @@ class QrackAceDevice(QubitDevice):
         else:
             control_wires = op.control_wires
         device_wires = self.map_wires((control_wires + op.wires) if control_wires else op.wires)
+
+        if opname in ["MultiRZ", "MultiRZ.inv"]:
+            self._apply_multi_rz([], -par[0] if ".inv" in opname else par[0], device_wires.labels)
+            return
 
         if opname in [
             "".join(p)
@@ -280,6 +295,10 @@ class QrackAceDevice(QubitDevice):
             self._state.iswap(device_wires.labels[0], device_wires.labels[1])
         elif opname == "ISWAP.inv":
             self._state.adjiswap(device_wires.labels[0], device_wires.labels[1])
+        elif opname in ["PSWAP", "PSWAP.inv"]:
+            phi = -par[0] if ".inv" in opname else par[0]
+            self._apply_odd_phase([], phi, device_wires.labels[0], device_wires.labels[1])
+            self._state.swap(device_wires.labels[0], device_wires.labels[1])
         elif opname in ["CY", "CY.inv", "C(CY)", "C(CY).inv"]:
             self._state.mcy(device_wires.labels[:-1], device_wires.labels[-1])
         elif opname in ["CZ", "CZ.inv", "C(CZ)", "C(CZ).inv"]:
@@ -329,11 +348,11 @@ class QrackAceDevice(QubitDevice):
         elif opname == "SX":
             half_pi = math.pi / 2
             for label in device_wires.labels:
-                self._state.u(label, half_pi, -half_pi, half.pi)
+                self._state.u(label, half_pi, -half_pi, half_pi)
         elif opname == "SX.inv":
             half_pi = math.pi / 2
             for label in device_wires.labels:
-                self._state.u(label, -half_pi, -half.pi, half_pi)
+                self._state.u(label, -half_pi, -half_pi, half_pi)
         elif opname == "PhaseShift":
             half_par = par[0] / 2
             for label in device_wires.labels:
@@ -391,14 +410,6 @@ class QrackAceDevice(QubitDevice):
         # estimate the ev
         return np.mean(self.sample(observable))
 
-    def _generate_sample(self):
-        rev_sample = self._state.m_all()
-        sample = 0
-        for i in range(self.num_wires):
-            if (rev_sample & (1 << i)) > 0:
-                sample |= 1 << (self.num_wires - (i + 1))
-        return sample
-
     def generate_samples(self):
         if self.shots is None:
             raise QuantumFunctionError(
@@ -406,29 +417,24 @@ class QrackAceDevice(QubitDevice):
                 "when using sample-based measurements."
             )
 
-        if self.noise != 0:
+        if self._circuit:
             samples = []
             for _ in range(self.shots):
-                self._state.reset_all()
-                self._apply()
+                self.reset()
+                self._apply_operations(self._circuit)
                 samples.append(self._generate_sample())
-            self._samples = QubitDevice.states_to_binary(np.array(samples), self.num_wires)
+            self._samples = self._to_binary(samples)
             self._circuit = []
 
             return self._samples
 
         if self.shots == 1:
-            self._samples = QubitDevice.states_to_binary(
-                np.array([self._generate_sample()]), self.num_wires
-            )
+            self._samples = self._to_binary([self._generate_sample()])
 
             return self._samples
 
-        # QubitDevice.states_to_binary() doesn't work for >64qb. (Fix by Elara, the custom OpenAI GPT)
         samples = self._state.measure_shots(list(range(self.num_wires - 1, -1, -1)), self.shots)
-        self._samples = np.array(
-            [list(format(b, f"0{self.num_wires}b")) for b in samples], dtype=np.int8
-        )
+        self._samples = self._to_binary(samples)
 
         return self._samples
 

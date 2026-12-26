@@ -96,7 +96,7 @@ crot = lambda phi, theta, omega: np.array(
             0,
             0,
             np.exp(-0.5j * (phi + omega)) * np.cos(theta / 2),
-            np.exp(0.5j * (phi - omega)) * np.sin(theta / 2),
+            -np.exp(0.5j * (phi - omega)) * np.sin(theta / 2),
         ],
         [
             0,
