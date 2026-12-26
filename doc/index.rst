@@ -13,12 +13,17 @@ away in PennyLane, without the need to import any additional packages.
 Devices
 ~~~~~~~
 
-Currently, PennyLane-Qrack provides one Qrack device for PennyLane:
+Currently, PennyLane-Qrack provides these Qrack devices for PennyLane, among others:
 
 .. title-card::
     :name: 'qrack.simulator'
     :description: Qrack's simulator backend.
     :link: devices/simulator.html
+
+.. title-card::
+    :name: 'qrack.bridge'
+    :description: Qrack state-vector patches, joined as a matrix-product state.
+    :link: devices/bridge.html
 
 .. raw:: html
 
@@ -78,6 +83,7 @@ and simply replace ``'default.qubit'`` with the ``'qrack.simulator'`` device:
    :hidden:
 
    devices/simulator
+   devices/bridge
 
 .. toctree::
    :maxdepth: 1

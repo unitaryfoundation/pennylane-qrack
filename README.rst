@@ -24,6 +24,7 @@ Features
 * Provides access to a (C++) Qrack simulator backend for Catalyst (also) via the ``qrack.simulator`` device
 * Provides access to a PyQrack near-Clifford simulator backend via the ``qrack.stabilizer`` device
 * Provides access to a PyQrack simulator backend optimized for large-scale approximate simulation via the ``qrack.ace`` device
+* Provides access to PyQrack's ``QrackBridge`` (state-vector patches, joined as a matrix-product state), and to its C++ equivalent for Catalyst, via the ``qrack.bridge`` device
 
 .. installation-start-inclusion-marker-do-not-remove
 

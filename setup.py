@@ -44,15 +44,15 @@ info = {
     "packages": ["pennylane_qrack"],
     "cmdclass": {"build_py": Build},
     "entry_points": {
-        "pennylane.plugins": ["qrack.simulator = pennylane_qrack.qrack_device:QrackDevice", "qrack.ace = pennylane_qrack.qrack_ace_device:QrackAceDevice", "qrack.stabilizer = pennylane_qrack.qrack_stabilizer_device:QrackStabilizerDevice"],
-        "pennylane2.plugins": ["qrack.simulator = pennylane_qrack.qrack_device:QrackDevice", "qrack.ace = pennylane_qrack.qrack_ace_device:QrackAceDevice", "qrack.stabilizer = pennylane_qrack.qrack_stabilizer_device:QrackStabilizerDevice"]
+        "pennylane.plugins": ["qrack.simulator = pennylane_qrack.qrack_device:QrackDevice", "qrack.ace = pennylane_qrack.qrack_ace_device:QrackAceDevice", "qrack.stabilizer = pennylane_qrack.qrack_stabilizer_device:QrackStabilizerDevice", "qrack.bridge = pennylane_qrack.qrack_bridge_device:QrackBridgeDevice"],
+        "pennylane2.plugins": ["qrack.simulator = pennylane_qrack.qrack_device:QrackDevice", "qrack.ace = pennylane_qrack.qrack_ace_device:QrackAceDevice", "qrack.stabilizer = pennylane_qrack.qrack_stabilizer_device:QrackStabilizerDevice", "qrack.bridge = pennylane_qrack.qrack_bridge_device:QrackBridgeDevice"]
     },
     "description": "PennyLane plugin for Qrack.",
     "long_description": open("README.rst").read(),
     "long_description_content_type": "text/x-rst",
     "provides": ["pennylane_qrack"],
     "install_requires": requirements,
-    "package_data": {"pennylane_qrack": ["QrackDeviceConfig.toml"]},
+    "package_data": {"pennylane_qrack": ["QrackDeviceConfig.toml", "QrackBridgeDeviceConfig.toml"]},
     "include_package_data": True,
 }
 
